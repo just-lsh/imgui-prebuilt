@@ -48,7 +48,7 @@ jobs:
       - name: Verify archives and write release notes
         working-directory: dist
         run: |
-          sha256sum -c *.sha256
+          sha256sum -c ./*.sha256
           tar xzf "$GITHUB_REF_NAME-x86_64-linux-gnu.tar.gz" --strip-components=2 x86_64-linux-gnu/manifest/imgui.txt
           {
             echo "Dear ImGui with the demo, SDL3 platform backend and SDL_GPU renderer."
@@ -61,7 +61,7 @@ jobs:
             echo
             echo '### SHA-256'
             echo '```'
-            cat *.sha256
+            cat ./*.sha256
             echo '```'
           } > ../notes.md
 

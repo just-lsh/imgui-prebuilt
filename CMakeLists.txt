@@ -27,6 +27,7 @@ if(WIN32)
   target_compile_definitions(imgui PRIVATE "IMGUI_API=__declspec(dllexport)"
                                   INTERFACE "IMGUI_API=__declspec(dllimport)")
 elseif(APPLE)
+  target_link_libraries(imgui-static PUBLIC objc)
   set_target_properties(imgui PROPERTIES INSTALL_RPATH "@loader_path")
 else()
   set_target_properties(imgui PROPERTIES INSTALL_RPATH "$ORIGIN")
@@ -40,7 +41,7 @@ install(FILES ${src}/imgui.h ${src}/imconfig.h ${src}/imgui_internal.h
   DESTINATION include)
 install(FILES ${src}/backends/imgui_impl_sdl3.h ${src}/backends/imgui_impl_sdlgpu3.h
   DESTINATION include/backends)
-install(FILES ${src}/LICENSE.txt DESTINATION licenses/imgui)
+install(FILES ${src}/LICENSE.txt imgui/THIRD-PARTY.txt DESTINATION licenses/imgui)
 install(FILES ${sdl_SOURCE_DIR}/licenses/SDL3/LICENSE.txt DESTINATION licenses/SDL3)
 
 include(cmake/version.cmake)
