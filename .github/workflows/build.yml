@@ -1,0 +1,135 @@
+name: build
+
+on:
+  workflow_call:
+    secrets:
+      R2_ACCESS_KEY_ID:
+        required: false
+      R2_SECRET_ACCESS_KEY:
+        required: false
+      R2_ENDPOINT:
+        required: false
+    inputs:
+      name:
+        description: Archive base name (releases pass the tag). Defaults to the library name.
+        type: string
+        default: imgui
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    # Empty for targets that build directly on the runner.
+    container: ${{ matrix.container }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Both Windows targets build on the x64 runner. vcvars is the
+          # vcvarsall.bat argument: native x64, or x64-hosted tools that
+          # cross-compile for ARM64. msvc is the Visual Studio component
+          # those tools come from.
+          - {
+              target: x86_64-windows-msvc,
+              os: windows-latest,
+              vcvars: x64,
+              msvc: Microsoft.VisualStudio.Component.VC.Tools.x86.x64,
+            }
+          - {
+              target: aarch64-windows-msvc,
+              os: windows-latest,
+              vcvars: x64_arm64,
+              msvc: Microsoft.VisualStudio.Component.VC.Tools.ARM64,
+            }
+          # Steam Linux Runtime 3.0 (sniper) SDK: Debian 11, glibc 2.31, so the
+          # libraries run on most distros and inside Steam's runtime. It ships
+          # the SDL build dependencies and the toolchain.
+          - {
+              target: x86_64-linux-gnu,
+              os: ubuntu-latest,
+              container: "registry.gitlab.steamos.cloud/steamrt/sniper/sdk:latest",
+            }
+          # The same runtime's ARM64 SDK, built natively on an ARM64 runner.
+          - {
+              target: aarch64-linux-gnu,
+              os: ubuntu-24.04-arm,
+              container: "registry.gitlab.steamos.cloud/steamrt/sniper/sdk/arm64:latest",
+            }
+          - { target: aarch64-macos, os: macos-latest }
+          - { target: x86_64-macos, os: macos-latest }
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+          persist-credentials: false
+
+      - name: Trust the source checkout for the manifest
+        if: runner.os == 'Linux'
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE/imgui/source"
+
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: v0.19.0
+
+      # Runs without secrets (pull requests from forks) build without the cache.
+      - name: Use sccache
+        shell: bash
+        env:
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+        run: |
+          if [[ -z "$R2_ACCESS_KEY_ID" || -z "$R2_SECRET_ACCESS_KEY" || -z "$R2_ENDPOINT" || -z "$R2_BUCKET" ]]; then
+            echo "::notice::No R2 credentials; building without sccache."
+            exit 0
+          fi
+          {
+            echo "SCCACHE_BUCKET=$R2_BUCKET"
+            echo "SCCACHE_ENDPOINT=$R2_ENDPOINT"
+            echo "SCCACHE_REGION=auto"
+            echo "AWS_ACCESS_KEY_ID=$R2_ACCESS_KEY_ID"
+            echo "AWS_SECRET_ACCESS_KEY=$R2_SECRET_ACCESS_KEY"
+            echo "SCCACHE_S3_KEY_PREFIX=imgui-prebuilt/"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=sccache"
+          } >> "$GITHUB_ENV"
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          rem Find the newest Visual Studio that has the needed compiler, so
+          rem the step survives runner image updates.
+          set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+          set VCVARSALL=
+          for /f "usebackq delims=" %%P in (`"%VSWHERE%" -latest -products * -requires ${{ matrix.msvc }} -find VC\Auxiliary\Build\vcvarsall.bat`) do set "VCVARSALL=%%P"
+          if not defined VCVARSALL (
+            echo ::error::No Visual Studio with ${{ matrix.msvc }} on this runner
+            exit /b 1
+          )
+          echo Using %VCVARSALL%
+          call "%VCVARSALL%" ${{ matrix.vcvars }} || exit /b 1
+          call .\build-${{ matrix.target }}.cmd || exit /b 1
+
+      - name: Build and test
+        if: runner.os != 'Windows'
+        run: ./build-${{ matrix.target }}.sh
+
+      - name: Package
+        shell: bash
+        env:
+          NAME: ${{ inputs.name }}
+        run: cmake -DTARGET=${{ matrix.target }} "-DNAME=$NAME" -P cmake/package.cmake
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14

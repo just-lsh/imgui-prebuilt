@@ -1,0 +1,74 @@
+name: release
+
+on:
+  push:
+    tags: ["imgui-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+          persist-credentials: false
+
+      - name: Check release tag against the pinned source
+        run: |
+          version=$(cmake -P cmake/version.cmake)
+          if [[ ! "$GITHUB_REF_NAME" =~ ^imgui-([0-9.]+)-r[1-9][0-9]*$ || "${BASH_REMATCH[1]}" != "$version" ]]; then
+            echo "::error::Expected a tag of the form imgui-$version-r<n>"
+            exit 1
+          fi
+
+  build:
+    needs: resolve
+    uses: ./.github/workflows/build.yml
+    with:
+      name: ${{ github.ref_name }}
+    secrets:
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Verify archives and write release notes
+        working-directory: dist
+        run: |
+          sha256sum -c *.sha256
+          tar xzf "$GITHUB_REF_NAME-x86_64-linux-gnu.tar.gz" --strip-components=2 x86_64-linux-gnu/manifest/imgui.txt
+          {
+            echo "Dear ImGui with the demo, SDL3 platform backend and SDL_GPU renderer."
+            echo
+            echo '### Sources'
+            echo '```'
+            cat imgui.txt
+            echo "build=$GITHUB_SHA"
+            echo '```'
+            echo
+            echo '### SHA-256'
+            echo '```'
+            cat *.sha256
+            echo '```'
+          } > ../notes.md
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.zip dist/*.sha256 \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$GITHUB_REF_NAME" --notes-file notes.md
